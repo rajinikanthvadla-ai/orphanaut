@@ -39,8 +39,9 @@ class DownloadWorker(QObject):
     error = Signal(str)
     finished = Signal()
 
-    def __init__(self, asset: updater.Asset) -> None:
+    def __init__(self, release: updater.ReleaseInfo, asset: updater.Asset) -> None:
         super().__init__()
+        self._release = release
         self._asset = asset
         self._cancelled = False
 
@@ -49,7 +50,9 @@ class DownloadWorker(QObject):
 
     def run(self) -> None:
         try:
-            path = updater.download(self._asset, self.progress.emit, lambda: self._cancelled)
+            path = updater.download_verified(
+                self._release, self._asset, self.progress.emit, lambda: self._cancelled
+            )
             self.downloaded.emit(str(path))
         except updater.UpdateError as exc:
             self.error.emit(str(exc))
@@ -156,7 +159,7 @@ class UpdateBanner(QFrame):
         self._progress.setRange(0, 0)
         self._progress.setVisible(True)
         self._text.setText(f"Downloading Orphanaut {self._release.version}...")
-        self._download = DownloadWorker(asset)
+        self._download = DownloadWorker(self._release, asset)
         self._start(self._download, {
             "progress": self._on_progress,
             "downloaded": self._on_downloaded,

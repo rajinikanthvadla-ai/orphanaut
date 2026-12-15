@@ -3,10 +3,16 @@
 Only one anonymous request is made (the public "latest release" endpoint); no
 data about the user or their clouds is sent. Set ORPHANAUT_NO_UPDATE_CHECK=1 to
 turn the automatic check off.
+
+Every installer is checked against the release's SHA256SUMS.txt before it is
+started, and only files served from this repository's release downloads are
+fetched. A release without a checksum file is never installed automatically;
+the user is sent to the release page instead.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import re
@@ -24,6 +30,9 @@ from orphanaut import __version__
 REPO = "rajinikanthvadla-ai/orphanaut"
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
+DOWNLOAD_PREFIX = f"https://github.com/{REPO}/releases/download/"
+CHECKSUMS_NAME = "SHA256SUMS.txt"
+_SHA256_RE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(\S+)\s*$")
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
 
 
@@ -107,8 +116,17 @@ def mac_arch() -> str:
     return "AppleSilicon" if machine in ("arm64", "aarch64") else "Intel"
 
 
+def checksums_asset(release: ReleaseInfo) -> Asset | None:
+    return next((a for a in release.assets if a.name == CHECKSUMS_NAME), None)
+
+
 def pick_asset(release: ReleaseInfo) -> Asset | None:
-    """The download that fits this computer, or None to just open the release page."""
+    """The download that fits this computer, or None to just open the release page.
+
+    Releases that ship no checksum file are never installed in place.
+    """
+    if checksums_asset(release) is None:
+        return None
     names = {a.name: a for a in release.assets}
     if sys.platform == "win32" and installed_with_setup():
         return names.get("Orphanaut-Setup-Windows.exe")
@@ -125,8 +143,52 @@ def update_action_label(release: ReleaseInfo) -> str:
     return "Download"
 
 
+def _check_url(url: str) -> None:
+    if not url.startswith(DOWNLOAD_PREFIX):
+        raise UpdateError(f"Refusing to download from an unexpected address: {url}")
+
+
+def parse_checksums(text: str) -> dict[str, str]:
+    """Parse ``sha256sum`` output into {file name: lowercase hex digest}."""
+    sums: dict[str, str] = {}
+    for line in text.splitlines():
+        match = _SHA256_RE.match(line.strip())
+        if match:
+            sums[match.group(2)] = match.group(1).lower()
+    return sums
+
+
+def fetch_checksums(release: ReleaseInfo, timeout: float = 15.0) -> dict[str, str]:
+    asset = checksums_asset(release)
+    if asset is None:
+        raise UpdateError("This release has no checksum file, so it can't be verified.")
+    _check_url(asset.url)
+    try:
+        response = requests.get(asset.url, timeout=timeout,
+                                headers={"User-Agent": f"Orphanaut/{__version__}"})
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        raise UpdateError(f"Could not fetch the checksum file: {exc}") from exc
+    sums = parse_checksums(response.text)
+    if not sums:
+        raise UpdateError("The checksum file is empty or malformed.")
+    return sums
+
+
+def download_verified(release: ReleaseInfo, asset: Asset,
+                      progress: Callable[[int, int], None] = lambda _d, _t: None,
+                      should_cancel: Callable[[], bool] = lambda: False) -> Path:
+    """Download ``asset`` and check it against the release's SHA256SUMS.txt."""
+    expected = fetch_checksums(release).get(asset.name)
+    if not expected:
+        raise UpdateError(f"{asset.name} is not listed in the checksum file.")
+    return download(asset, progress, should_cancel, expected_sha256=expected)
+
+
 def download(asset: Asset, progress: Callable[[int, int], None] = lambda _d, _t: None,
-             should_cancel: Callable[[], bool] = lambda: False) -> Path:
+             should_cancel: Callable[[], bool] = lambda: False,
+             expected_sha256: str | None = None) -> Path:
+    _check_url(asset.url)
     target_dir = Path(tempfile.gettempdir()) if sys.platform == "win32" else (
         Path.home() / "Downloads")
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -138,15 +200,22 @@ def download(asset: Asset, progress: Callable[[int, int], None] = lambda _d, _t:
             response.raise_for_status()
             total = int(response.headers.get("Content-Length", asset.size) or 0)
             done = 0
+            digest = hashlib.sha256()
             with open(partial, "wb") as handle:
                 for chunk in response.iter_content(chunk_size=256 * 1024):
                     if should_cancel():
                         raise UpdateError("Download cancelled.")
                     handle.write(chunk)
+                    digest.update(chunk)
                     done += len(chunk)
                     progress(done, total)
         if asset.size and partial.stat().st_size != asset.size:
             raise UpdateError("The download was incomplete. Please try again.")
+        if expected_sha256 and digest.hexdigest() != expected_sha256.lower():
+            raise UpdateError(
+                "The download does not match the published checksum and was deleted. "
+                "Do not install it; download from the release page instead."
+            )
         partial.replace(target)
     except requests.RequestException as exc:
         raise UpdateError(f"Download failed: {exc}") from exc

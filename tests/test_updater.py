@@ -8,11 +8,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from orphanaut import updater  # noqa: E402
 
+DL = updater.DOWNLOAD_PREFIX + "v9.0.0/"
 ASSETS = [
-    updater.Asset("Orphanaut-Setup-Windows.exe", "https://x/setup.exe", 10),
-    updater.Asset("Orphanaut-Windows-Portable.zip", "https://x/p.zip", 10),
-    updater.Asset("Orphanaut-macOS-AppleSilicon.dmg", "https://x/arm.dmg", 10),
-    updater.Asset("Orphanaut-macOS-Intel.dmg", "https://x/intel.dmg", 10),
+    updater.Asset("Orphanaut-Setup-Windows.exe", DL + "Orphanaut-Setup-Windows.exe", 10),
+    updater.Asset("Orphanaut-Windows-Portable.zip", DL + "Orphanaut-Windows-Portable.zip", 10),
+    updater.Asset("Orphanaut-macOS-AppleSilicon.dmg", DL + "Orphanaut-macOS-AppleSilicon.dmg", 10),
+    updater.Asset("Orphanaut-macOS-Intel.dmg", DL + "Orphanaut-macOS-Intel.dmg", 10),
+    updater.Asset(updater.CHECKSUMS_NAME, DL + updater.CHECKSUMS_NAME, 100),
 ]
 RELEASE = updater.ReleaseInfo("9.0.0", "notes", "https://x/release", ASSETS)
 
@@ -33,8 +35,9 @@ def test_is_newer(latest, current, newer):
 
 
 class FakeResponse:
-    def __init__(self, data=None, chunks=(), headers=None):
+    def __init__(self, data=None, chunks=(), headers=None, text=""):
         self._data = data
+        self.text = text
         self._chunks = chunks
         self.headers = headers or {}
 
@@ -114,7 +117,7 @@ def test_download_writes_file_and_reports_progress(monkeypatch, tmp_path):
     monkeypatch.setattr(updater.requests, "get", lambda *a, **k: FakeResponse(
         chunks=[b"hello", b"world"], headers={"Content-Length": "10"}))
     seen = []
-    path = updater.download(updater.Asset("x.bin", "https://x", 10),
+    path = updater.download(updater.Asset("x.bin", DL + "x.bin", 10),
                             lambda d, t: seen.append((d, t)))
     assert path.read_bytes() == b"helloworld"
     assert seen[-1] == (10, 10)
@@ -126,7 +129,7 @@ def test_incomplete_download_is_rejected(monkeypatch, tmp_path):
     monkeypatch.setattr(updater.requests, "get",
                         lambda *a, **k: FakeResponse(chunks=[b"half"]))
     with pytest.raises(updater.UpdateError, match="incomplete"):
-        updater.download(updater.Asset("x.bin", "https://x", 10))
+        updater.download(updater.Asset("x.bin", DL + "x.bin", 10))
     assert not any(tmp_path.rglob("x.bin*"))
 
 
@@ -158,3 +161,56 @@ def test_checks_can_be_disabled(monkeypatch):
     assert updater.checks_disabled()
     monkeypatch.setenv("ORPHANAUT_NO_UPDATE_CHECK", "0")
     assert not updater.checks_disabled()
+
+
+HELLO_SHA = "936a185caaa266bb9cbe981e9e05cb78cd732b0b3280eb944412bb6f8f8f07af"  # helloworld
+
+
+def _fake_downloads(monkeypatch, tmp_path, sums_text):
+    monkeypatch.setattr(updater.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(updater.Path, "home", lambda: tmp_path)
+
+    def get(url, **_kwargs):
+        if url.endswith(updater.CHECKSUMS_NAME):
+            return FakeResponse(text=sums_text)
+        return FakeResponse(chunks=[b"hello", b"world"], headers={"Content-Length": "10"})
+
+    monkeypatch.setattr(updater.requests, "get", get)
+
+
+def test_parse_checksums_handles_binary_marker_and_junk():
+    text = f"{HELLO_SHA}  a.exe\n{HELLO_SHA.upper()} *b.dmg\nnot a line\n"
+    assert updater.parse_checksums(text) == {"a.exe": HELLO_SHA, "b.dmg": HELLO_SHA}
+
+
+def test_verified_download_accepts_matching_checksum(monkeypatch, tmp_path):
+    _fake_downloads(monkeypatch, tmp_path, f"{HELLO_SHA}  Orphanaut-Setup-Windows.exe\n")
+    path = updater.download_verified(RELEASE, ASSETS[0])
+    assert path.read_bytes() == b"helloworld"
+
+
+def test_verified_download_rejects_tampered_file(monkeypatch, tmp_path):
+    _fake_downloads(monkeypatch, tmp_path, f"{'0' * 64}  Orphanaut-Setup-Windows.exe\n")
+    with pytest.raises(updater.UpdateError, match="checksum"):
+        updater.download_verified(RELEASE, ASSETS[0])
+    assert not any(tmp_path.rglob("Orphanaut-Setup-Windows.exe*"))
+
+
+def test_verified_download_rejects_unlisted_file(monkeypatch, tmp_path):
+    _fake_downloads(monkeypatch, tmp_path, f"{HELLO_SHA}  something-else.exe\n")
+    with pytest.raises(updater.UpdateError, match="not listed"):
+        updater.download_verified(RELEASE, ASSETS[0])
+
+
+def test_download_refuses_foreign_url(tmp_path):
+    with pytest.raises(updater.UpdateError, match="unexpected address"):
+        updater.download(updater.Asset("x.exe", "https://evil.example/x.exe", 1))
+
+
+def test_release_without_checksums_is_never_installed(monkeypatch):
+    monkeypatch.setattr(updater.sys, "platform", "win32")
+    monkeypatch.setattr(updater, "installed_with_setup", lambda: True)
+    monkeypatch.setattr(updater, "is_frozen", lambda: True)
+    bare = updater.ReleaseInfo("9.0.0", "", "https://x/release", ASSETS[:-1])
+    assert updater.pick_asset(bare) is None
+    assert updater.update_action_label(bare) == "Download"
