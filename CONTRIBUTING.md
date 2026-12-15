@@ -28,6 +28,22 @@ Thank you for your interest in contributing! Orphanaut is an educational tool to
 - **Test:** `pytest -v`
 - **Build locally:** `pyinstaller orphanaut.spec --noconfirm`
 
+## Release dependencies
+
+The installers are built from `requirements-build.txt`, a hash-pinned lock of every
+dependency (installed with `pip install --require-hashes`). CI runs `pip-audit` against it.
+After changing dependencies in `pyproject.toml`, regenerate it from scratch (uv reuses old
+pins if the file exists):
+
+```bash
+rm requirements-build.txt
+uv pip compile pyproject.toml --extra dev --universal --python-version 3.11 \
+  --generate-hashes -o requirements-build.txt
+```
+
+Every release also publishes `SHA256SUMS.txt` (checked by the in-app updater) and a build
+provenance attestation: `gh attestation verify <file> -R rajinikanthvadla-ai/orphanaut`.
+
 ## Adding a New Resource Scanner
 
 1. Create a scanner in `src/orphanaut/scanners/` extending `BaseScanner`.
