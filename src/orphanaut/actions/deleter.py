@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import time
 from collections.abc import Callable
 
 import boto3
@@ -106,11 +108,18 @@ def _delete_aws_resource(
                     )
 
             case ("RDS", "DB Instance"):
-                session.client("rds", region_name=region).delete_db_instance(
-                    DBInstanceIdentifier=resource.extra["db_instance_identifier"],
-                    SkipFinalSnapshot=True,
-                    DeleteAutomatedBackups=True,
-                )
+                identifier = resource.extra["db_instance_identifier"]
+                kwargs: dict = {"DBInstanceIdentifier": identifier,
+                                "DeleteAutomatedBackups": True}
+                # Cluster members can't take their own final snapshot.
+                if _wants_final_snapshot(resource) and not resource.extra.get(
+                        "db_cluster_identifier"):
+                    snapshot_id = final_snapshot_id(identifier)
+                    progress(f"Taking final snapshot {snapshot_id}...")
+                    kwargs.update(SkipFinalSnapshot=False, FinalDBSnapshotIdentifier=snapshot_id)
+                else:
+                    kwargs["SkipFinalSnapshot"] = True
+                session.client("rds", region_name=region).delete_db_instance(**kwargs)
 
             case ("RDS", "DB Cluster"):
                 rds = session.client("rds", region_name=region)
@@ -126,10 +135,16 @@ def _delete_aws_resource(
                     rds.get_waiter("db_instance_deleted").wait(
                         DBInstanceIdentifier=member, WaiterConfig={"Delay": 20, "MaxAttempts": 90}
                     )
-                rds.delete_db_cluster(
-                    DBClusterIdentifier=resource.extra["db_cluster_identifier"],
-                    SkipFinalSnapshot=True,
-                )
+                cluster_id = resource.extra["db_cluster_identifier"]
+                if _wants_final_snapshot(resource):
+                    snapshot_id = final_snapshot_id(cluster_id)
+                    progress(f"Taking final cluster snapshot {snapshot_id}...")
+                    rds.delete_db_cluster(DBClusterIdentifier=cluster_id,
+                                          SkipFinalSnapshot=False,
+                                          FinalDBSnapshotIdentifier=snapshot_id)
+                else:
+                    rds.delete_db_cluster(DBClusterIdentifier=cluster_id,
+                                          SkipFinalSnapshot=True)
 
             case ("Lambda", "Function"):
                 session.client("lambda", region_name=region).delete_function(
@@ -209,6 +224,18 @@ def _delete_aws_resource(
                 "reference in the AWS Console first, then try deleting again."
             )
         raise DeleteError(message) from exc
+
+
+def _wants_final_snapshot(resource: CloudResource) -> bool:
+    """Databases keep a final snapshot unless the user opted out in the confirm dialog."""
+    return not resource.extra.get("skip_final_snapshot", False)
+
+
+def final_snapshot_id(identifier: str, now: float | None = None) -> str:
+    """A valid, unique RDS snapshot name: letters, digits and single hyphens, <= 255 chars."""
+    stamp = time.strftime("%Y%m%d%H%M%S", time.gmtime(now))
+    base = re.sub(r"-{2,}", "-", re.sub(r"[^A-Za-z0-9-]", "-", identifier)).strip("-")
+    return f"orphanaut-final-{base[:200]}-{stamp}".replace("--", "-")
 
 
 def _empty_and_delete_bucket(session: boto3.Session, bucket_name: str) -> None:

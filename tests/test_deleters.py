@@ -94,7 +94,8 @@ def test_protected_resource_is_refused_before_any_api_call(monkeypatch, session_
          "delete_load_balancer", {"LoadBalancerName": "clb"}),
         ("ELB", "Application Load Balancer", {"load_balancer_arn": "arn:alb"}, "elbv2",
          "delete_load_balancer", {"LoadBalancerArn": "arn:alb"}),
-        ("RDS", "DB Instance", {"db_instance_identifier": "db1"}, "rds", "delete_db_instance",
+        ("RDS", "DB Instance", {"db_instance_identifier": "db1", "skip_final_snapshot": True},
+         "rds", "delete_db_instance",
          {"DBInstanceIdentifier": "db1", "SkipFinalSnapshot": True,
           "DeleteAutomatedBackups": True}),
         ("Lambda", "Function", {"function_name": "fn"}, "lambda", "delete_function",
@@ -133,6 +134,48 @@ def test_aws_rds_cluster_deletes_members_then_cluster():
     delete_resource(FakeSession({"rds": rds}), resource)
     assert rds.ops() == ["delete_db_instance", "delete_db_instance", "delete_db_cluster"]
     assert rds.calls[-1][1]["DBClusterIdentifier"] == "cl1"
+
+
+def test_aws_rds_instance_takes_final_snapshot_by_default():
+    rds = FakeClient()
+    delete_resource(FakeSession({"rds": rds}),
+                    _res("RDS", "DB Instance", db_instance_identifier="db1"))
+    op, kwargs = rds.calls[-1]
+    assert op == "delete_db_instance"
+    assert kwargs["SkipFinalSnapshot"] is False
+    assert kwargs["FinalDBSnapshotIdentifier"].startswith("orphanaut-final-db1-")
+
+
+def test_aws_rds_cluster_member_never_asks_for_its_own_snapshot():
+    rds = FakeClient()
+    delete_resource(FakeSession({"rds": rds}),
+                    _res("RDS", "DB Instance", db_instance_identifier="m1",
+                         db_cluster_identifier="cl1"))
+    assert rds.calls[-1][1]["SkipFinalSnapshot"] is True
+    assert "FinalDBSnapshotIdentifier" not in rds.calls[-1][1]
+
+
+def test_aws_rds_cluster_takes_final_snapshot_unless_skipped():
+    for skip in (False, True):
+        rds = FakeClient()
+        rds.get_waiter = lambda _name: Mock()
+        delete_resource(FakeSession({"rds": rds}),
+                        _res("RDS", "DB Cluster", db_cluster_identifier="cl1",
+                             member_instances=[], skip_final_snapshot=skip))
+        kwargs = rds.calls[-1][1]
+        assert kwargs["SkipFinalSnapshot"] is skip
+        assert ("FinalDBSnapshotIdentifier" in kwargs) is (not skip)
+
+
+@pytest.mark.parametrize("name", ["db1", "my--db", "a_b.c", "-x-"])
+def test_final_snapshot_id_is_valid_rds_name(name):
+    import re
+
+    from orphanaut.actions.deleter import final_snapshot_id
+
+    snap = final_snapshot_id(name, now=0)
+    assert re.fullmatch(r"[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*", snap), snap
+    assert snap.endswith("19700101000000") and len(snap) <= 255
 
 
 def test_aws_eks_deletes_nodegroups_and_fargate_before_cluster():

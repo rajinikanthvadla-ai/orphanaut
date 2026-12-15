@@ -10,10 +10,12 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from orphanaut import audit
 from orphanaut.dependencies import Action, impact_counts
 from orphanaut.models import CloudResource
 from orphanaut.providers.pricing import estimate_monthly_cost
@@ -83,6 +85,26 @@ class ImpactPanel(QFrame):
             self._graph.show_resources(resources)
 
 
+TYPED_CONFIRM_WORD = "DELETE"
+TYPED_CONFIRM_THRESHOLD = 5
+_DATA_SERVICES = {"S3", "RDS", "DynamoDB"}
+
+
+def holds_data(resource: CloudResource) -> bool:
+    """Resources whose delete destroys stored data, not just running capacity."""
+    kind = resource.resource_type.lower()
+    return (resource.service in _DATA_SERVICES or "bucket" in kind
+            or "storage account" in kind or "table" in kind)
+
+
+def needs_typed_confirmation(resources: list[CloudResource]) -> bool:
+    return len(resources) >= TYPED_CONFIRM_THRESHOLD or any(holds_data(r) for r in resources)
+
+
+def has_databases(resources: list[CloudResource]) -> bool:
+    return any(r.service == "RDS" for r in resources)
+
+
 class DeleteConfirmDialog(QDialog):
     def __init__(self, resources: list[CloudResource], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -100,15 +122,27 @@ class DeleteConfirmDialog(QDialog):
         summary.setTextFormat(Qt.TextFormat.RichText)
         graph = ImpactGraph()
         graph.show_resources(resources)
+        self._resources = resources
         self._check = QCheckBox("I understand deleted items can't be recovered")
+        self._snapshot = QCheckBox(
+            "Take a final snapshot of each database before deleting it (recommended)")
+        self._snapshot.setChecked(True)
+        self._snapshot.setVisible(has_databases(resources))
+        self._typed = QLineEdit()
+        self._typed.setPlaceholderText(f"Type {TYPED_CONFIRM_WORD} to confirm")
+        self._typed.setVisible(needs_typed_confirmation(resources))
+        log_note = QLabel(f"Every delete is recorded in {audit.audit_path()}")
+        log_note.setObjectName("muted")
         buttons = QDialogButtonBox()
         ok = buttons.addButton("Delete", QDialogButtonBox.ButtonRole.AcceptRole)
         ok.setObjectName("danger")
         ok.setEnabled(False)
+        self._ok = ok
         buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        self._check.toggled.connect(ok.setEnabled)
+        self._check.toggled.connect(self._update_ok)
+        self._typed.textChanged.connect(self._update_ok)
         row = QHBoxLayout()
         row.addWidget(summary)
         row.addStretch()
@@ -116,5 +150,27 @@ class DeleteConfirmDialog(QDialog):
         layout.addWidget(heading)
         layout.addLayout(row)
         layout.addWidget(graph, stretch=1)
+        layout.addWidget(self._snapshot)
         layout.addWidget(self._check)
+        layout.addWidget(self._typed)
+        layout.addWidget(log_note)
         layout.addWidget(buttons)
+
+    def confirmed(self) -> bool:
+        if not self._check.isChecked():
+            return False
+        if needs_typed_confirmation(self._resources):
+            return self._typed.text().strip() == TYPED_CONFIRM_WORD
+        return True
+
+    def _update_ok(self, *_args) -> None:
+        self._ok.setEnabled(self.confirmed())
+
+    def accept(self) -> None:
+        if not self.confirmed():
+            return
+        skip = has_databases(self._resources) and not self._snapshot.isChecked()
+        for resource in self._resources:
+            if resource.service == "RDS":
+                resource.extra["skip_final_snapshot"] = skip
+        super().accept()

@@ -20,6 +20,16 @@ class RdsScanner(BaseScanner):
             paginator = rds.get_paginator("describe_db_instances")
             for page in paginator.paginate():
                 for db in page.get("DBInstances", []):
+                    cluster_id = db.get("DBClusterIdentifier", "")
+                    protected = bool(db.get("DeletionProtection"))
+                    snapshot_dep = (
+                        dep("Final snapshot", "taken by the cluster", Action.KEEP,
+                            "cluster members are snapshotted with their cluster")
+                        if cluster_id else
+                        dep("Final snapshot", "taken before delete", Action.KEEP,
+                            "kept and billed as snapshot storage; untick it in the "
+                            "confirm dialog to skip")
+                    )
                     resources.append(
                         AwsResource(
                             resource_id=db["DBInstanceIdentifier"],
@@ -31,13 +41,16 @@ class RdsScanner(BaseScanner):
                             details=(
                                 f"Engine: {db.get('Engine', '')} {db.get('DBInstanceClass', '')}"
                             ),
+                            deletable=not protected,
                             extra={
                                 "db_instance_identifier": db["DBInstanceIdentifier"],
+                                "db_cluster_identifier": cluster_id,
                                 "dependents": [
                                     dep("Automated backups", "all retained backups"),
-                                    dep("Final snapshot", "not taken", Action.KEEP,
-                                        "take a manual snapshot first if you need the data"),
+                                    snapshot_dep,
                                 ],
+                                **({"impact_note": "deletion protection is on"}
+                                   if protected else {}),
                             },
                         )
                     )
@@ -45,6 +58,7 @@ class RdsScanner(BaseScanner):
             cluster_paginator = rds.get_paginator("describe_db_clusters")
             for page in cluster_paginator.paginate():
                 for cluster in page.get("DBClusters", []):
+                    protected = bool(cluster.get("DeletionProtection"))
                     resources.append(
                         AwsResource(
                             resource_id=cluster["DBClusterIdentifier"],
@@ -54,7 +68,10 @@ class RdsScanner(BaseScanner):
                             region=self.region,
                             status=cluster.get("Status", "unknown"),
                             details=f"Engine: {cluster.get('Engine', '')}",
+                            deletable=not protected,
                             extra={
+                                **({"impact_note": "deletion protection is on"}
+                                   if protected else {}),
                                 "db_cluster_identifier": cluster["DBClusterIdentifier"],
                                 "member_instances": [
                                     m["DBInstanceIdentifier"]
@@ -65,7 +82,11 @@ class RdsScanner(BaseScanner):
                                         note="writer" if m.get("IsClusterWriter") else "reader")
                                     for m in cluster.get("DBClusterMembers", [])
                                 ]
-                                + [dep("Automated backups", "all retained backups")],
+                                + [
+                                    dep("Automated backups", "all retained backups"),
+                                    dep("Final snapshot", "taken before delete", Action.KEEP,
+                                        "kept and billed as snapshot storage"),
+                                ],
                             },
                         )
                     )

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from orphanaut.actions.deleter import DeleteError, delete_resource
+from orphanaut import audit
+from orphanaut.actions.deleter import delete_resource
 from orphanaut.auth.router import AuthenticationError, ConnectResult, connect
 from orphanaut.models import AuthConfig, CloudResource
 from orphanaut.providers.session import ProviderSession
@@ -106,16 +107,19 @@ class DeleteWorker(QObject):
             label = f"{resource.resource_type} {resource.name or resource.resource_id}"
             prefix = f"[{index}/{total}] "
             self.progress.emit(f"{prefix}Deleting {label}...")
+            account = getattr(self._session, "account_id", "")
+            audit.record("delete_requested", resource, account,
+                         final_snapshot=not resource.extra.get("skip_final_snapshot", False))
             try:
                 delete_resource(
                     self._session,
                     resource,
                     on_progress=lambda message, p=prefix: self.progress.emit(p + message),
                 )
+                audit.record("delete_succeeded", resource, account)
                 self.resource_deleted.emit(resource.display_key)
-            except DeleteError as exc:
-                self.resource_failed.emit(resource.display_key, str(exc))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - report every failure, keep going
+                audit.record("delete_failed", resource, account, error=str(exc))
                 self.resource_failed.emit(resource.display_key, str(exc))
         self.finished.emit()
 
