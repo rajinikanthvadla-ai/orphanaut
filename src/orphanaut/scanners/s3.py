@@ -31,6 +31,7 @@ class S3Scanner(BaseScanner):
                         details=f"Created: {bucket.get('CreationDate', 'N/A')}",
                         extra={
                             "bucket_name": name,
+                            "tags": self._bucket_tags(s3, name),
                             "dependents": [
                                 dep("All objects and object versions", "everything in the bucket",
                                     note="emptied before the bucket is deleted"),
@@ -49,3 +50,9 @@ class S3Scanner(BaseScanner):
             return region
         except ClientError:
             return "global"
+
+    def _bucket_tags(self, s3_client, bucket_name: str) -> dict[str, str]:
+        try:
+            return self._tags(s3_client.get_bucket_tagging(Bucket=bucket_name).get("TagSet"))
+        except ClientError:
+            return {}  # NoSuchTagSet, or no permission to read tags

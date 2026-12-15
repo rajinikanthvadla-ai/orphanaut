@@ -35,6 +35,18 @@ The apps are not code signed yet. On Windows click **More info > Run anyway**. O
 3. Tick the resources you want to remove and check the map on the right.
 4. Click **Delete** and confirm.
 
+## Safety
+
+- Resources with a clear sign of use (running VMs, attached disks, associated IPs) are hidden
+  until you tick **Show in-use resources**, so **Select all** can't reach them.
+- Add the tag `orphanaut:keep` (or `DoNotDelete`) to an AWS resource and Orphanaut will never
+  delete it. Tags are read for EC2, EBS volumes and snapshots, Elastic IPs, RDS, S3 and DynamoDB.
+- Termination and deletion protection are detected during the scan; protected items are locked.
+- RDS databases get a final snapshot before delete unless you untick it.
+- Deleting 5 or more items, or anything that holds data (S3, RDS, DynamoDB, storage), requires
+  typing `DELETE`.
+- Every delete attempt is written to `~/Orphanaut/audit.log` as one JSON line.
+
 ## Permissions
 
 | Cloud | Scan | Delete |

@@ -56,6 +56,7 @@ class Ec2InstanceScanner(BaseScanner):
                                 details=f"Type: {instance_type}",
                                 deletable=not protected,
                                 extra={"instance_id": instance_id, "dependents": dependents,
+                                       "tags": self._tags(instance.get("Tags")),
                                        **({"impact_note": "termination protection is on"}
                                           if protected else {})},
                             )

@@ -112,10 +112,18 @@ def test_results_filter_by_category_and_impact_map(window, app):
     ws._on_select_all(False)
     assert not ws._delete_btn.isEnabled()
 
+    # The running instance is in use: hidden by default, so Select all can't reach it.
     ws._search.setText("web")
     ws._tabs.setCurrentIndex(0)
     visible = [r for r in range(ws._table.rowCount()) if not ws._table.isRowHidden(r)]
+    assert visible == []
+    ws._show_in_use.setChecked(True)
+    visible = [r for r in range(ws._table.rowCount()) if not ws._table.isRowHidden(r)]
     assert len(visible) == 1
+    ws._table.item(row_named("web"), 0).setCheckState(Qt.CheckState.Checked)
+    assert {r.name for r in ws._checked_resources()} == {"web"}
+    ws._show_in_use.setChecked(False)  # hiding it again also unticks it
+    assert ws._checked_resources() == []
 
 
 def test_disconnect_resets_workspace(window):

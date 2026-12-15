@@ -32,7 +32,8 @@ class EbsVolumeScanner(BaseScanner):
                             region=self.region,
                             status=f"{state} ({attached})",
                             details=f"{size} GiB, {vol_type}",
-                            extra={"volume_id": volume["VolumeId"]},
+                            extra={"volume_id": volume["VolumeId"],
+                                   "tags": self._tags(volume.get("Tags"))},
                         )
                     )
         except ClientError:

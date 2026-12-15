@@ -30,7 +30,8 @@ class EbsSnapshotScanner(BaseScanner):
                             region=self.region,
                             status=snap.get("State", "completed"),
                             details=f"{size} GiB",
-                            extra={"snapshot_id": snap["SnapshotId"]},
+                            extra={"snapshot_id": snap["SnapshotId"],
+                                   "tags": self._tags(snap.get("Tags"))},
                         )
                     )
         except ClientError:

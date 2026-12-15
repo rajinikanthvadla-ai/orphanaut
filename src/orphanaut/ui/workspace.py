@@ -33,6 +33,7 @@ from orphanaut.auth.router import ConnectResult, list_regions_for_provider
 from orphanaut.categories import ALL, CATEGORIES
 from orphanaut.dependencies import Action, impact_tree, root_action
 from orphanaut.models import AuthConfig, AuthMethod, CloudProvider, CloudResource
+from orphanaut.orphans import apply_keep_tag, is_in_use
 from orphanaut.providers.pricing import estimate_monthly_cost, format_monthly_cost
 from orphanaut.providers.session import ProviderSession
 from orphanaut.scanners.registry import ScanProgress
@@ -250,10 +251,16 @@ class CloudWorkspace(QWidget):
         self._select_all.clicked.connect(self._on_select_all)
         self._checked_label = QLabel("")
         self._checked_label.setObjectName("muted")
+        self._show_in_use = QCheckBox("Show in-use resources")
+        self._show_in_use.setToolTip(
+            "Running VMs, attached disks and associated IPs are hidden by default so they "
+            "can't be selected by accident.")
+        self._show_in_use.toggled.connect(self._on_show_in_use)
         bar.addWidget(self._select_all)
         bar.addSpacing(10)
         bar.addWidget(self._checked_label)
         bar.addStretch()
+        bar.addWidget(self._show_in_use)
         left_layout.addLayout(bar)
         self._table = QTableWidget(0, len(TABLE_COLUMNS))
         self._table.setHorizontalHeaderLabels(TABLE_COLUMNS)
@@ -483,6 +490,7 @@ class CloudWorkspace(QWidget):
         for resource in resources:
             if resource.display_key in self._by_key:
                 continue
+            apply_keep_tag(resource)
             self._resources.append(resource)
             self._by_key[resource.display_key] = resource
             self._insert_row(resource)
@@ -556,6 +564,8 @@ class CloudWorkspace(QWidget):
         for row in range(self._table.rowCount()):
             resource = self._by_key.get(self._row_key(row) or "")
             show = resource is not None and (category == ALL or resource.category == category)
+            if show and not self._show_in_use.isChecked() and is_in_use(resource):
+                show = False
             if show and text:
                 show = any(
                     text in (self._table.item(row, col).text().lower())
@@ -570,6 +580,23 @@ class CloudWorkspace(QWidget):
                 f"{visible} of {total} resources shown" if visible != total
                 else f"{total} resources"
             )
+
+    def _on_show_in_use(self, _checked: bool) -> None:
+        # Hidden rows must not stay ticked, or Delete would act on rows the user can't see.
+        self._apply_filter()
+        hidden = {self._row_key(row) for row in range(self._table.rowCount())
+                  if self._table.isRowHidden(row)}
+        if self._checked & hidden:
+            self._checked -= hidden
+            self._table.blockSignals(True)
+            for row in range(self._table.rowCount()):
+                item = self._table.item(row, _CHECK)
+                if self._row_key(row) in hidden and item and (
+                        item.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+                    item.setCheckState(Qt.CheckState.Unchecked)
+            self._table.blockSignals(False)
+            self._update_checked_label()
+            self._refresh_map()
 
     def _update_cost(self) -> None:
         priced = [c for c in (estimate_monthly_cost(r) for r in self._resources) if c is not None]

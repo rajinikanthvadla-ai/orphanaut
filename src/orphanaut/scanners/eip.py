@@ -35,6 +35,7 @@ class ElasticIpScanner(BaseScanner):
                         extra={
                             "allocation_id": addr.get("AllocationId"),
                             "public_ip": addr.get("PublicIp"),
+                            "tags": self._tags(addr.get("Tags")),
                         },
                     )
                 )

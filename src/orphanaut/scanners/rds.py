@@ -45,6 +45,7 @@ class RdsScanner(BaseScanner):
                             extra={
                                 "db_instance_identifier": db["DBInstanceIdentifier"],
                                 "db_cluster_identifier": cluster_id,
+                                "tags": self._tags(db.get("TagList")),
                                 "dependents": [
                                     dep("Automated backups", "all retained backups"),
                                     snapshot_dep,
@@ -73,6 +74,7 @@ class RdsScanner(BaseScanner):
                                 **({"impact_note": "deletion protection is on"}
                                    if protected else {}),
                                 "db_cluster_identifier": cluster["DBClusterIdentifier"],
+                                "tags": self._tags(cluster.get("TagList")),
                                 "member_instances": [
                                     m["DBInstanceIdentifier"]
                                     for m in cluster.get("DBClusterMembers", [])

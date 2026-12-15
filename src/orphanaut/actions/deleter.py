@@ -23,6 +23,13 @@ def delete_resource(
 ) -> None:
     """Delete a single cloud resource (and its dependents). Raises DeleteError on failure."""
     progress = on_progress or (lambda _message: None)
+    from orphanaut.orphans import keep_tag
+
+    if key := keep_tag(resource):
+        raise DeleteError(
+            f"{resource.resource_type} '{resource.name or resource.resource_id}' has the "
+            f"'{key}' tag and is never deleted by Orphanaut."
+        )
     from orphanaut.actions.azure_deleter import delete_azure_resource
     from orphanaut.actions.gcp_deleter import delete_gcp_resource
     from orphanaut.providers.session import ProviderSession

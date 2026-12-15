@@ -34,6 +34,7 @@ class DynamoDbScanner(BaseScanner):
                             details=f"Billing: {billing_mode}",
                             deletable=not protected,
                             extra={"table_name": table_name,
+                                   "tags": self._table_tags(client, table.get("TableArn")),
                                    **({"impact_note": "deletion protection is on"}
                                       if protected else {})},
                         )
@@ -41,3 +42,11 @@ class DynamoDbScanner(BaseScanner):
         except ClientError:
             raise
         return resources
+
+    def _table_tags(self, client, arn: str | None) -> dict[str, str]:
+        if not arn:
+            return {}
+        try:
+            return self._tags(client.list_tags_of_resource(ResourceArn=arn).get("Tags"))
+        except ClientError:
+            return {}

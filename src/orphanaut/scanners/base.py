@@ -62,6 +62,11 @@ class BaseScanner(ABC):
         for page in client.get_paginator(operation).paginate(**kwargs):
             yield from page.get(key, [])
 
+    @staticmethod
+    def _tags(tags: list[dict[str, str]] | None) -> dict[str, str]:
+        """AWS [{'Key': k, 'Value': v}] tag lists as a plain dict."""
+        return {t.get("Key", ""): t.get("Value", "") for t in tags or [] if t.get("Key")}
+
     def _tag_name(self, tags: list[dict[str, str]] | None) -> str:
         if not tags:
             return ""
