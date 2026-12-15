@@ -20,6 +20,7 @@ class LoadBalancerScanner(BaseScanner):
             for page in paginator.paginate():
                 for lb in page.get("LoadBalancers", []):
                     lb_type = lb.get("Type", "application").upper()
+                    protected = self._deletion_protected(elbv2, lb["LoadBalancerArn"])
                     resources.append(
                         AwsResource(
                             resource_id=lb["LoadBalancerArn"],
@@ -29,7 +30,10 @@ class LoadBalancerScanner(BaseScanner):
                             region=self.region,
                             status=lb.get("State", {}).get("Code", "unknown"),
                             details=f"Scheme: {lb.get('Scheme', 'N/A')}",
-                            extra={"load_balancer_arn": lb["LoadBalancerArn"]},
+                            deletable=not protected,
+                            extra={"load_balancer_arn": lb["LoadBalancerArn"],
+                                   **({"impact_note": "deletion protection is on"}
+                                      if protected else {})},
                         )
                     )
         except ClientError as exc:
@@ -58,3 +62,14 @@ class LoadBalancerScanner(BaseScanner):
         if errors and not resources:
             raise errors[0]
         return resources
+
+    @staticmethod
+    def _deletion_protected(elbv2, arn: str) -> bool:
+        try:
+            attrs = elbv2.describe_load_balancer_attributes(LoadBalancerArn=arn)
+        except ClientError:
+            return False  # Unknown: the delete call will still be refused by AWS if it is on.
+        return any(
+            a.get("Key") == "deletion_protection.enabled" and a.get("Value") == "true"
+            for a in attrs.get("Attributes", [])
+        )

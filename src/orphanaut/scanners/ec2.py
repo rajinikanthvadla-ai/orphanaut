@@ -44,6 +44,7 @@ class Ec2InstanceScanner(BaseScanner):
                                 dependents.append(dep(
                                     "Elastic IP", assoc.get("PublicIp", ""), Action.KEEP,
                                     "stays allocated and starts billing - release it too"))
+                        protected = self._termination_protected(ec2, instance_id)
                         resources.append(
                             AwsResource(
                                 resource_id=instance_id,
@@ -53,9 +54,21 @@ class Ec2InstanceScanner(BaseScanner):
                                 region=self.region,
                                 status=state,
                                 details=f"Type: {instance_type}",
-                                extra={"instance_id": instance_id, "dependents": dependents},
+                                deletable=not protected,
+                                extra={"instance_id": instance_id, "dependents": dependents,
+                                       **({"impact_note": "termination protection is on"}
+                                          if protected else {})},
                             )
                         )
         except ClientError:
             raise
         return resources
+
+    @staticmethod
+    def _termination_protected(ec2, instance_id: str) -> bool:
+        try:
+            attr = ec2.describe_instance_attribute(
+                InstanceId=instance_id, Attribute="disableApiTermination")
+        except ClientError:
+            return False  # Unknown: AWS still refuses the terminate call if it is on.
+        return bool(attr.get("DisableApiTermination", {}).get("Value"))

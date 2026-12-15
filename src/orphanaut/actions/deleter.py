@@ -152,7 +152,8 @@ def _delete_aws_resource(
                 )
 
             case ("S3", "Bucket"):
-                _empty_and_delete_bucket(session, resource.extra["bucket_name"])
+                _empty_and_delete_bucket(session, resource.extra["bucket_name"], region,
+                                         progress)
 
             case ("ECS", "Cluster"):
                 session.client("ecs", region_name=region).delete_cluster(
@@ -238,17 +239,59 @@ def final_snapshot_id(identifier: str, now: float | None = None) -> str:
     return f"orphanaut-final-{base[:200]}-{stamp}".replace("--", "-")
 
 
-def _empty_and_delete_bucket(session: boto3.Session, bucket_name: str) -> None:
-    s3 = session.resource("s3")
-    bucket = s3.Bucket(bucket_name)
+_S3_BATCH = 1000  # DeleteObjects accepts at most 1000 keys per request.
 
-    for version in bucket.object_versions.all():
-        version.delete()
 
-    for obj in bucket.objects.all():
-        obj.delete()
+def _empty_and_delete_bucket(
+    session: boto3.Session,
+    bucket_name: str,
+    region: str = "us-east-1",
+    progress: Callable[[str], None] = lambda _m: None,
+) -> None:
+    s3 = session.client("s3", region_name=region if region != "global" else "us-east-1")
 
-    bucket.delete()
+    # Object Lock can keep objects for years; refuse up front instead of failing halfway
+    # through after other objects are already gone.
+    try:
+        lock = s3.get_object_lock_configuration(Bucket=bucket_name)
+        if lock.get("ObjectLockConfiguration", {}).get("ObjectLockEnabled") == "Enabled":
+            raise DeleteError(
+                f"Bucket '{bucket_name}' has S3 Object Lock enabled. Locked objects can't be "
+                "deleted until their retention ends, so nothing was deleted."
+            )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != "ObjectLockConfigurationNotFoundError":
+            raise
+
+    deleted = 0
+    batch: list[dict[str, str]] = []
+
+    def flush() -> None:
+        nonlocal deleted, batch
+        if not batch:
+            return
+        result = s3.delete_objects(Bucket=bucket_name, Delete={"Objects": batch, "Quiet": True})
+        errors = result.get("Errors", [])
+        if errors:
+            first = errors[0]
+            raise DeleteError(
+                f"{len(errors)} object(s) in '{bucket_name}' could not be deleted "
+                f"(e.g. {first.get('Key')}: {first.get('Code')} {first.get('Message', '')}). "
+                "The bucket was not deleted."
+            )
+        deleted += len(batch)
+        progress(f"Emptied {deleted:,} object version(s) from {bucket_name}...")
+        batch = []
+
+    # list_object_versions returns every version and delete marker, which also covers
+    # plain objects in buckets that never had versioning.
+    for page in s3.get_paginator("list_object_versions").paginate(Bucket=bucket_name):
+        for item in page.get("Versions", []) + page.get("DeleteMarkers", []):
+            batch.append({"Key": item["Key"], "VersionId": item.get("VersionId") or "null"})
+            if len(batch) >= _S3_BATCH:
+                flush()
+    flush()
+    s3.delete_bucket(Bucket=bucket_name)
 
 
 def _delete_hosted_zone(session: boto3.Session, hosted_zone_id: str) -> None:

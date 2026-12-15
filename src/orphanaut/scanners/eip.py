@@ -18,7 +18,11 @@ class ElasticIpScanner(BaseScanner):
             response = ec2.describe_addresses()
             for addr in response.get("Addresses", []):
                 allocation_id = addr.get("AllocationId", addr.get("PublicIp", ""))
-                associated = "associated" if addr.get("InstanceId") else "unassociated"
+                # An EIP can be attached to a bare network interface (NAT gateway, load
+                # balancer) with no InstanceId.
+                in_use = any(addr.get(k) for k in ("InstanceId", "AssociationId",
+                                                   "NetworkInterfaceId"))
+                associated = "associated" if in_use else "unassociated"
                 resources.append(
                     AwsResource(
                         resource_id=allocation_id,

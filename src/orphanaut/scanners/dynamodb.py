@@ -22,6 +22,7 @@ class DynamoDbScanner(BaseScanner):
                     billing_mode = table.get("BillingModeSummary", {}).get(
                         "BillingMode", "PROVISIONED"
                     )
+                    protected = bool(table.get("DeletionProtectionEnabled"))
                     resources.append(
                         AwsResource(
                             resource_id=table_name,
@@ -31,7 +32,10 @@ class DynamoDbScanner(BaseScanner):
                             region=self.region,
                             status=table.get("TableStatus", "ACTIVE"),
                             details=f"Billing: {billing_mode}",
-                            extra={"table_name": table_name},
+                            deletable=not protected,
+                            extra={"table_name": table_name,
+                                   **({"impact_note": "deletion protection is on"}
+                                      if protected else {})},
                         )
                     )
         except ClientError:

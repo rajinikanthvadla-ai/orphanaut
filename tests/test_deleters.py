@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 from azure.core.exceptions import HttpResponseError
+from botocore.exceptions import ClientError
 from googleapiclient.errors import HttpError
 
 from orphanaut.actions import azure_ai_deleter, azure_deleter, gcp_ai_deleter, gcp_deleter
@@ -233,17 +234,49 @@ def test_aws_hosted_zone_with_many_records_is_cleared_in_batches():
     assert route53.ops().count("change_resource_record_sets") == 3
 
 
-def test_aws_s3_bucket_is_emptied_before_delete():
-    session = MagicMock()
-    bucket = session.resource.return_value.Bucket.return_value
-    version, obj = Mock(), Mock()
-    bucket.object_versions.all.return_value = [version]
-    bucket.objects.all.return_value = [obj]
-    delete_resource(session, _res("S3", "Bucket", region="global", bucket_name="b1"))
-    session.resource.return_value.Bucket.assert_called_once_with("b1")
-    version.delete.assert_called_once()
-    obj.delete.assert_called_once()
-    bucket.delete.assert_called_once()
+def _s3_client(versions, lock=None, errors=None):
+    def lock_config(_kw):
+        if lock is None:
+            raise ClientError({"Error": {"Code": "ObjectLockConfigurationNotFoundError"}},
+                              "GetObjectLockConfiguration")
+        return {"ObjectLockConfiguration": {"ObjectLockEnabled": lock}}
+
+    return FakeClient({
+        "get_object_lock_configuration": lock_config,
+        "list_object_versions": {"Versions": versions,
+                                 "DeleteMarkers": [{"Key": "gone", "VersionId": "dm"}]},
+        "delete_objects": {"Errors": errors or []},
+    })
+
+
+def test_aws_s3_bucket_is_emptied_in_batches_before_delete():
+    versions = [{"Key": f"k{i}", "VersionId": f"v{i}"} for i in range(1500)]
+    versions.append({"Key": "plain", "VersionId": None})
+    s3 = _s3_client(versions)
+    delete_resource(FakeSession({"s3": s3}),
+                    _res("S3", "Bucket", region="eu-west-1", bucket_name="b1"))
+    batches = [kw["Delete"]["Objects"] for op, kw in s3.calls if op == "delete_objects"]
+    assert [len(b) for b in batches] == [1000, 502]
+    assert {"Key": "plain", "VersionId": "null"} in batches[1]
+    assert {"Key": "gone", "VersionId": "dm"} in batches[1]
+    assert s3.ops()[-1] == "delete_bucket"
+
+
+def test_aws_s3_object_lock_bucket_is_refused_before_anything_is_deleted():
+    s3 = _s3_client([{"Key": "k", "VersionId": "v"}], lock="Enabled")
+    with pytest.raises(DeleteError, match="Object Lock"):
+        delete_resource(FakeSession({"s3": s3}),
+                        _res("S3", "Bucket", region="global", bucket_name="b1"))
+    assert "delete_objects" not in s3.ops() and "delete_bucket" not in s3.ops()
+
+
+def test_aws_s3_partial_failure_keeps_bucket():
+    s3 = _s3_client([{"Key": "k", "VersionId": "v"}],
+                    errors=[{"Key": "k", "Code": "AccessDenied", "Message": "no"}])
+    with pytest.raises(DeleteError, match="AccessDenied"):
+        delete_resource(FakeSession({"s3": s3}),
+                        _res("S3", "Bucket", region="global", bucket_name="b1"))
+    assert "delete_bucket" not in s3.ops()
 
 
 def test_aws_unknown_type_is_rejected():
