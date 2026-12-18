@@ -47,7 +47,8 @@ class S3Scanner(BaseScanner):
         try:
             loc = s3_client.get_bucket_location(Bucket=bucket_name)
             region = loc.get("LocationConstraint") or "us-east-1"
-            return region
+            # Buckets made before regions had names report the legacy "EU" constraint.
+            return "eu-west-1" if region == "EU" else region
         except ClientError:
             return "global"
 

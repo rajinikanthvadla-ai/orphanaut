@@ -20,10 +20,17 @@ class EksScanner(BaseScanner):
             for page in paginator.paginate():
                 for cluster_name in page.get("clusters", []):
                     cluster = eks.describe_cluster(name=cluster_name)["cluster"]
-                    nodegroups = eks.list_nodegroups(clusterName=cluster_name).get(
-                        "nodegroups", [])
-                    fargate = eks.list_fargate_profiles(clusterName=cluster_name).get(
-                        "fargateProfileNames", [])
+                    # Both lists page at 100; a missed node group makes the cluster delete fail.
+                    nodegroups = [
+                        ng for pg in eks.get_paginator("list_nodegroups").paginate(
+                            clusterName=cluster_name)
+                        for ng in pg.get("nodegroups", [])
+                    ]
+                    fargate = [
+                        fp for pg in eks.get_paginator("list_fargate_profiles").paginate(
+                            clusterName=cluster_name)
+                        for fp in pg.get("fargateProfileNames", [])
+                    ]
                     resources.append(
                         AwsResource(
                             resource_id=cluster["arn"],

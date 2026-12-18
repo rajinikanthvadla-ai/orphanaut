@@ -1,3 +1,10 @@
+### What's new in 2.3.1
+
+Fixes:
+
+- S3 buckets created before AWS named its regions (legacy `EU` location) now show as `eu-west-1` and can be deleted; before, the delete failed with an endpoint error
+- EKS clusters with more than 100 node groups or Fargate profiles now list all of them, so the cluster delete no longer fails on the ones that were missed
+
 ### What's new in 2.3
 
 Safer deletes:

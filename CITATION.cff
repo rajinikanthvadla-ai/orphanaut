@@ -5,8 +5,8 @@ type: software
 authors:
   - given-names: Rajinikanth
     family-names: Vadla
-version: 2.3.0
-date-released: 2026-12-15
+version: 2.3.1
+date-released: 2026-12-18
 license: MIT
 repository-code: "https://github.com/rajinikanthvadla-ai/orphanaut"
 url: "https://rajinikanthvadla-ai.github.io/orphanaut/"

@@ -113,12 +113,36 @@ def test_elbv2_deletion_protection_blocks_delete():
 
 def test_s3_bucket_region_lookup():
     s3 = FakeClient({
-        "list_buckets": {"Buckets": [{"Name": "us"}, {"Name": "eu"}, {"Name": "denied"}]},
+        "list_buckets": {"Buckets": [{"Name": "us"}, {"Name": "eu"}, {"Name": "legacy"},
+                                 {"Name": "denied"}]},
         "get_bucket_location": lambda kw: (
             _denied("GetBucketLocation")(kw) if kw["Bucket"] == "denied"
-            else {"LocationConstraint": "eu-west-1" if kw["Bucket"] == "eu" else None}),
+            else {"LocationConstraint": {"eu": "eu-west-1", "legacy": "EU"}.get(kw["Bucket"])}),
     })
     found = _scan(S3Scanner, {"s3": s3})
     assert found["us"].region == "us-east-1"
     assert found["eu"].region == "eu-west-1"
+    assert found["legacy"].region == "eu-west-1"  # pre-2008 buckets report "EU"
     assert found["denied"].region == "global"
+
+
+def test_eks_lists_every_page_of_node_groups_and_fargate_profiles():
+    import boto3
+    from botocore.stub import Stubber
+
+    from orphanaut.scanners.eks import EksScanner
+
+    eks = boto3.client("eks", region_name="us-east-1", aws_access_key_id="x",
+                       aws_secret_access_key="x")
+    with Stubber(eks) as stub:
+        stub.add_response("list_clusters", {"clusters": ["c1"]})
+        stub.add_response("describe_cluster", {"cluster": {
+            "name": "c1", "arn": "arn:c1", "status": "ACTIVE", "version": "1.31"}})
+        stub.add_response("list_nodegroups", {"nodegroups": ["ng1"], "nextToken": "t"})
+        stub.add_response("list_nodegroups", {"nodegroups": ["ng2"]})
+        stub.add_response("list_fargate_profiles",
+                          {"fargateProfileNames": ["fp1"], "nextToken": "t"})
+        stub.add_response("list_fargate_profiles", {"fargateProfileNames": ["fp2"]})
+        found = _scan(EksScanner, {"eks": eks})
+    assert found["arn:c1"].extra["nodegroups"] == ["ng1", "ng2"]
+    assert found["arn:c1"].extra["fargate_profiles"] == ["fp1", "fp2"]
