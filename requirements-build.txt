@@ -39,9 +39,9 @@ boto3==1.45.0 \
     --hash=sha256:20f5ccf84e3d75503cd15ecd8a2a4406aed0b2afcacf6fa254c02ca91f8358c1 \
     --hash=sha256:c21b47cb2a260b9cdd2d873c34c1ce068b2b007a5295017d7f60b579ebeda844
     # via orphanaut (pyproject.toml)
-botocore==1.45.0 \
-    --hash=sha256:7e6e691d806f1e055689cd11a2933669ed2fc92ca1e531d9b837db0d44684a6b \
-    --hash=sha256:d959866a2b95c403766dbf6fc3be36f7d9c08cb05bdf400d90e5e3d7adff81f7
+botocore==1.45.3 \
+    --hash=sha256:b79df35b609a8452267bacc640665f7a6cfe70a40676320cdbad727ec8a0efda \
+    --hash=sha256:c3f8104ab99e0037c8eccd74292c9c1f98ebb466e0f7614055a0bfbcbfcd6dab
     # via
     #   boto3
     #   s3transfer
